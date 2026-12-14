@@ -94,6 +94,9 @@
       </div>
     </header>
 
+    <!-- AVISO DE CUOTAS ATRASADAS / PRÓXIMAS -->
+    <div id="aviso-cuotas" class="hidden glass-card p-4 border-rose-600/40 space-y-1"></div>
+
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
       <!-- COLUMNA IZQUIERDA Y CENTRO -->
       <div class="lg:col-span-2 space-y-6">
@@ -250,9 +253,15 @@
                 <input type="number" id="cuota-totales" placeholder="Ej: 6" min="1" step="1" required class="w-full rounded-xl p-2.5 text-sm glass-input">
               </div>
             </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">Próximo Vencimiento</label>
-              <input type="date" id="cuota-vencimiento" required class="w-full rounded-xl p-2.5 text-sm glass-input">
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Vencimiento 1ª cuota</label>
+                <input type="date" id="cuota-vencimiento" required class="w-full rounded-xl p-2.5 text-sm glass-input">
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">Ya pagadas</label>
+                <input type="number" id="cuota-pagadas" placeholder="0" min="0" step="1" class="w-full rounded-xl p-2.5 text-sm glass-input">
+              </div>
             </div>
             <button type="submit" class="w-full py-2.5 px-4 rounded-xl font-bold text-sm glass-button flex items-center justify-center gap-2">
               <i data-lucide="plus" class="w-4 h-4"></i> Guardar Plan
@@ -331,6 +340,91 @@
       otros: { label: 'Otros', color: 'bg-slate-500/20 text-slate-900 border-slate-600/30' }
     };
 
+    // ===== HELPERS DE CUOTAS =====
+    const planesAbiertos = new Set();
+    function toggleDetalle(id, abierto) { abierto ? planesAbiertos.add(id) : planesAbiertos.delete(id); }
+
+    // Suma meses a una fecha ISO (si el día no existe, usa el último del mes: 31 → 30/28)
+    function sumarMeses(iso, n) {
+      const [y, m, d] = iso.split('-').map(Number);
+      const ultimoDia = new Date(y, m - 1 + n + 1, 0).getDate();
+      const f = new Date(y, m - 1 + n, Math.min(d, ultimoDia));
+      return `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}-${String(f.getDate()).padStart(2, '0')}`;
+    }
+
+    function isoHoy(dias = 0) {
+      const f = new Date();
+      f.setDate(f.getDate() + dias);
+      return `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}-${String(f.getDate()).padStart(2, '0')}`;
+    }
+
+    function fechaCorta(iso) {
+      const [y, m, d] = iso.split('-');
+      return `${d}/${m}/${y.slice(2)}`;
+    }
+
+    // Calendario completo de un plan: cada cuota con su fecha y estado
+    function cuotasDePlan(plan) {
+      const hoy = isoHoy();
+      return Array.from({ length: plan.totalCuotas }, (_, i) => {
+        const numero = i + 1;
+        const vence = sumarMeses(plan.primerVencimiento, i);
+        const pagada = numero <= plan.pagadas;
+        const estado = pagada ? 'pagada' : (vence < hoy ? 'atrasada' : 'pendiente');
+        return { numero, vence, pagada, estado };
+      });
+    }
+
+    // Migra planes viejos (solo tenían fechaVencimiento de la próxima cuota)
+    planesCuotas.forEach(p => {
+      if (!p.primerVencimiento && p.fechaVencimiento) {
+        p.primerVencimiento = sumarMeses(p.fechaVencimiento, -(p.pagadas || 0));
+      }
+    });
+
+    function editarPrimerVencimiento(id) {
+      const plan = planesCuotas.find(p => p.id === id);
+      if (!plan) return;
+      const [y, m, d] = plan.primerVencimiento.split('-');
+      const txt = prompt('Fecha de vencimiento de la CUOTA 1 (dd/mm/aaaa):', `${d}/${m}/${y}`);
+      if (txt === null) return;
+      const [dd, mm, aaaa] = txt.trim().split('/').map(Number);
+      if (!dd || !mm || !aaaa || mm > 12 || dd > 31 || aaaa < 2000) return;
+      plan.primerVencimiento = `${aaaa}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+
+      const pag = prompt(`¿Cuántas cuotas llevás pagadas? (0 a ${plan.totalCuotas})`, plan.pagadas);
+      const n = parseInt(pag);
+      if (!isNaN(n) && n >= 0 && n <= plan.totalCuotas) plan.pagadas = n; // no genera gastos
+      guardarYActualizar();
+    }
+
+    function renderAvisoCuotas() {
+      const aviso = document.getElementById('aviso-cuotas');
+      const limite = isoHoy(5);
+      const lineas = [];
+
+      planesCuotas.forEach(plan => {
+        const cuotas = cuotasDePlan(plan);
+        const atrasadas = cuotas.filter(c => c.estado === 'atrasada');
+        const proximas = cuotas.filter(c => c.estado === 'pendiente' && c.vence <= limite);
+        if (atrasadas.length) {
+          lineas.push(`🚨 <strong>${plan.nombre}</strong>: ${atrasadas.length} cuota(s) atrasada(s) (nº ${atrasadas.map(c => c.numero).join(', ')}) · $${formatearMonto(atrasadas.length * plan.montoCuota)}`);
+        }
+        proximas.forEach(c => lineas.push(`⏰ <strong>${plan.nombre}</strong>: cuota ${c.numero} vence el ${fechaCorta(c.vence)}`));
+      });
+
+      if (lineas.length === 0) {
+        aviso.classList.add('hidden');
+        return;
+      }
+      aviso.classList.remove('hidden');
+      aviso.innerHTML = `
+        <p class="text-xs font-bold text-rose-900 uppercase tracking-wider mb-1">Cuotas que requieren atención</p>
+        ${lineas.map(l => `<p class="text-xs text-slate-900 font-medium">${l}</p>`).join('')}
+      `;
+    }
+
+    // ===== DROPDOWN =====
     function toggleDropdown() {
       const menu = document.getElementById('dropdown-menu');
       menu.classList.toggle('hidden');
@@ -457,52 +551,30 @@
       const nombre = document.getElementById('cuota-nombre').value.trim();
       const montoCuota = parseFloat(document.getElementById('cuota-monto').value);
       const totalCuotas = parseInt(document.getElementById('cuota-totales').value);
-      const fechaVencimiento = document.getElementById('cuota-vencimiento').value;
+      const primerVencimiento = document.getElementById('cuota-vencimiento').value;
+      const pagadas = parseInt(document.getElementById('cuota-pagadas').value) || 0;
 
-      if (!nombre || isNaN(montoCuota) || isNaN(totalCuotas) || totalCuotas <= 0 || !fechaVencimiento) return;
+      if (!nombre || isNaN(montoCuota) || isNaN(totalCuotas) || totalCuotas <= 0 || !primerVencimiento) return;
+      if (pagadas < 0 || pagadas > totalCuotas) return;
 
-      planesCuotas.push({
-        id: Date.now(),
-        nombre,
-        montoCuota,
-        totalCuotas,
-        pagadas: 0,
-        fechaVencimiento
-      });
-
+      planesCuotas.push({ id: Date.now(), nombre, montoCuota, totalCuotas, pagadas, primerVencimiento });
       guardarYActualizar();
       formCuotas.reset();
     }
 
     function pagarCuota(id) {
       const plan = planesCuotas.find(p => p.id === id);
-      if (!plan) return;
+      if (!plan || plan.pagadas >= plan.totalCuotas) return;
 
-      if (plan.pagadas < plan.totalCuotas) {
-        plan.pagadas += 1;
-
-        if (plan.fechaVencimiento) {
-          const [year, month, day] = plan.fechaVencimiento.split('-').map(Number);
-          const fechaActual = new Date(Date.UTC(year, month - 1, day));
-          fechaActual.setUTCMonth(fechaActual.getUTCMonth() + 1);
-          
-          const y = fechaActual.getUTCFullYear();
-          const m = String(fechaActual.getUTCMonth() + 1).padStart(2, '0');
-          const d = String(fechaActual.getUTCDate()).padStart(2, '0');
-          
-          plan.fechaVencimiento = `${y}-${m}-${d}`;
-        }
-        
-        movimientos.push({
-          id: Date.now(),
-          desc: `${plan.nombre} (Cuota ${plan.pagadas}/${plan.totalCuotas})`,
-          monto: plan.montoCuota,
-          categoria: 'cuotas',
-          fecha: obtenerFechaActual()
-        });
-
-        guardarYActualizar();
-      }
+      plan.pagadas += 1;
+      movimientos.push({
+        id: Date.now(),
+        desc: `${plan.nombre} (Cuota ${plan.pagadas}/${plan.totalCuotas})`,
+        monto: plan.montoCuota,
+        categoria: 'cuotas',
+        fecha: obtenerFechaActual()
+      });
+      guardarYActualizar();
     }
 
     function eliminarCuota(id) {
@@ -635,29 +707,59 @@
         listaCuotasPendientes.innerHTML = '<p class="text-xs text-slate-600 italic text-center py-4">No tienes cuotas registradas</p>';
       } else {
         planesCuotas.forEach(plan => {
+          const cuotas = cuotasDePlan(plan);
           const completado = plan.pagadas >= plan.totalCuotas;
-          const estadoVencimiento = calcularEstadoVencimiento(plan.fechaVencimiento);
+          const proxima = cuotas.find(c => !c.pagada);
+          const estadoVencimiento = proxima ? calcularEstadoVencimiento(proxima.vence) : null;
+          const nAtrasadas = cuotas.filter(c => c.estado === 'atrasada').length;
+
+          const estilos = {
+            pagada:    { icono: '✅', clase: 'bg-emerald-500/20 text-emerald-900', txt: 'Pagada' },
+            atrasada:  { icono: '🚨', clase: 'bg-rose-500/30 text-rose-900 font-bold', txt: 'Atrasada' },
+            pendiente: { icono: '⏳', clase: 'bg-white/40 text-slate-800', txt: 'Pendiente' }
+          };
+          const filasCuotas = cuotas.map(c => {
+            const e = estilos[c.estado];
+            return `
+              <div class="flex justify-between items-center text-[11px] px-2 py-1 rounded-lg ${e.clase}">
+                <span>${e.icono} Cuota ${c.numero}/${plan.totalCuotas}</span>
+                <span>${fechaCorta(c.vence)}</span>
+                <span>${e.txt}</span>
+              </div>`;
+          }).join('');
 
           listaCuotasPendientes.innerHTML += `
-            <div class="p-3.5 rounded-2xl glass-card border ${completado ? 'border-emerald-600/30' : 'border-indigo-600/20'} space-y-2">
+            <div class="p-3.5 rounded-2xl glass-card border ${completado ? 'border-emerald-600/30' : nAtrasadas ? 'border-rose-600/50' : 'border-indigo-600/20'} space-y-2">
               <div class="flex justify-between items-start">
                 <div>
                   <h5 class="text-sm font-bold text-slate-900">${plan.nombre}</h5>
                   <p class="text-xs text-indigo-900 font-semibold">$${formatearMonto(plan.montoCuota)} / mes</p>
                 </div>
-                <button onclick="eliminarCuota(${plan.id})" class="text-slate-500 hover:text-rose-700 transition-colors">
-                  <i data-lucide="trash-2" class="w-4 h-4"></i>
-                </button>
+                <div class="flex items-center gap-1">
+                  <button onclick="editarPrimerVencimiento(${plan.id})" title="Editar fecha de la cuota 1 / pagadas" class="text-slate-500 hover:text-indigo-800 transition-colors">
+                    <i data-lucide="pencil" class="w-4 h-4"></i>
+                  </button>
+                  <button onclick="eliminarCuota(${plan.id})" class="text-slate-500 hover:text-rose-700 transition-colors">
+                    <i data-lucide="trash-2" class="w-4 h-4"></i>
+                  </button>
+                </div>
               </div>
 
               <div class="flex justify-between items-center text-xs text-slate-700 font-medium pt-1">
                 <span>Estado: <strong class="${completado ? 'text-emerald-800' : 'text-indigo-900'}">${plan.pagadas}/${plan.totalCuotas} pagadas</strong></span>
-                ${!completado ? `<span class="text-xs px-2 py-0.5 rounded-full border ${estadoVencimiento.color} font-bold">${estadoVencimiento.texto}</span>` : ''}
+                ${estadoVencimiento ? `<span class="text-xs px-2 py-0.5 rounded-full border ${estadoVencimiento.color} font-bold">${estadoVencimiento.texto}</span>` : ''}
               </div>
+
+              <details ${planesAbiertos.has(plan.id) ? 'open' : ''} ontoggle="toggleDetalle(${plan.id}, this.open)">
+                <summary class="text-[11px] font-bold text-indigo-900 cursor-pointer select-none">
+                  Ver calendario de cuotas${nAtrasadas ? ` · ${nAtrasadas} atrasada(s)` : ''}
+                </summary>
+                <div class="space-y-1 mt-2">${filasCuotas}</div>
+              </details>
 
               ${!completado ? `
                 <button onclick="pagarCuota(${plan.id})" class="w-full mt-2 py-1.5 px-3 rounded-xl bg-indigo-700/80 hover:bg-indigo-800 text-xs text-white font-bold flex items-center justify-center gap-1.5 transition-colors">
-                  <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-indigo-100"></i> Pagar 1 Cuota
+                  <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-indigo-100"></i> Pagar cuota ${plan.pagadas + 1}
                 </button>
               ` : `
                 <div class="w-full mt-2 py-1 px-3 rounded-xl bg-emerald-500/30 border border-emerald-600/40 text-[11px] text-emerald-900 text-center font-bold">
@@ -717,6 +819,7 @@
         });
       }
 
+      renderAvisoCuotas();
       lucide.createIcons();
     }
 
