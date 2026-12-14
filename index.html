@@ -129,6 +129,11 @@
             <div class="mt-4">
               <h2 id="total-restante" class="text-xl lg:text-2xl font-black text-emerald-800">$0,00</h2>
               <p class="text-[10px] text-slate-600 font-medium mt-1">Disponible tras descontar gastos</p>
+              <div class="mt-2 pt-2 border-t border-slate-900/10 space-y-0.5">
+                <p class="text-[10px] text-indigo-900 font-semibold flex justify-between"><span>🔒 Reservado p/ cuotas</span><span id="total-reservado-cuotas">$0,00</span></p>
+                <p class="text-[11px] font-black flex justify-between"><span class="text-slate-800">Libre para gastar</span><span id="total-libre" class="text-emerald-800">$0,00</span></p>
+                <button type="button" id="btn-modo-reserva" onclick="toggleModoReserva(event)" class="text-[9px] underline text-slate-600">Reservando: próximas cuotas</button>
+              </div>
             </div>
           </div>
 
@@ -282,7 +287,7 @@
             <h3 class="text-lg font-bold text-slate-900 flex items-center gap-2">
               <i data-lucide="sparkles" class="w-5 h-5 text-amber-800"></i> Lista de Deseos
             </h3>
-            <p class="text-xs text-slate-600 font-medium mt-1">Compara lo que quieres comprar contra tu restante disponible.</p>
+            <p class="text-xs text-slate-600 font-medium mt-1">Compara lo que quieres comprar contra lo que te queda libre tras reservar tus cuotas.</p>
           </div>
 
           <form id="form-deseo" class="space-y-3">
@@ -402,6 +407,36 @@
       guardarYActualizar();
     }
 
+    // ===== RESERVA PARA CUOTAS =====
+    let modoReserva = localStorage.getItem('billetera_modo_reserva') || 'proximas';
+
+    function toggleModoReserva(e) {
+      e.stopPropagation();
+      modoReserva = modoReserva === 'proximas' ? 'todas' : 'proximas';
+      localStorage.setItem('billetera_modo_reserva', modoReserva);
+      render();
+    }
+
+    // Reservado = atrasadas + la próxima cuota de cada plan (o todas las que faltan)
+    function calcularReservaCuotas() {
+      let total = 0;
+      planesCuotas.forEach(plan => {
+        const pendientes = cuotasDePlan(plan).filter(c => !c.pagada);
+        if (modoReserva === 'todas') {
+          total += pendientes.length * plan.montoCuota;
+        } else {
+          const atrasadas = pendientes.filter(c => c.estado === 'atrasada').length;
+          const proxima = pendientes.find(c => c.estado === 'pendiente') ? 1 : 0;
+          total += (atrasadas + proxima) * plan.montoCuota;
+        }
+      });
+      return total;
+    }
+
+    function calcularRestante() {
+      return movimientos.reduce((acc, m) => acc + (m.categoria === 'ingreso' ? m.monto : -m.monto), 0);
+    }
+
     function renderAvisoCuotas() {
       const aviso = document.getElementById('aviso-cuotas');
       const limite = isoHoy(5);
@@ -416,6 +451,11 @@
         }
         proximas.forEach(c => lineas.push(`⏰ <strong>${plan.nombre}</strong>: cuota ${c.numero} vence el ${fechaCorta(c.vence)}`));
       });
+
+      const libreAviso = calcularRestante() - calcularReservaCuotas();
+      if (planesCuotas.length && libreAviso < 0) {
+        lineas.unshift(`🔒 <strong>No gastes todavía:</strong> te faltan $${formatearMonto(-libreAviso)} para cubrir tus cuotas (${modoReserva === 'todas' ? 'todas las que restan' : 'atrasadas y próximas'})`);
+      }
 
       if (lineas.length === 0) {
         aviso.classList.add('hidden');
@@ -501,6 +541,14 @@
       const categoria = document.getElementById('categoria').value;
 
       if (!desc || isNaN(monto)) return;
+
+      if (categoria !== 'ingreso' && categoria !== 'cuotas') {
+        const libreAntes = calcularRestante() - calcularReservaCuotas();
+        if (planesCuotas.length && libreAntes - monto < 0) {
+          const ok = confirm(`⚠️ Ese gasto usa plata reservada para tus cuotas.\n\nLibre para gastar: $${formatearMonto(Math.max(libreAntes, 0))}\nGasto: $${formatearMonto(monto)}\n\n¿Querés registrarlo igual?`);
+          if (!ok) return;
+        }
+      }
 
       movimientos.push({ 
         id: Date.now(), 
@@ -835,12 +883,21 @@
       totalGastosEl.textContent = `$${formatearMonto(gastos)}`;
       totalRestanteEl.textContent = `$${formatearMonto(restante)}`;
 
+      const reservado = calcularReservaCuotas();
+      const libre = restante - reservado;
+      document.getElementById('total-reservado-cuotas').textContent = `$${formatearMonto(reservado)}`;
+      const libreEl = document.getElementById('total-libre');
+      libreEl.textContent = `$${formatearMonto(libre)}`;
+      libreEl.className = libre < 0 ? 'text-rose-700' : 'text-emerald-800';
+      document.getElementById('btn-modo-reserva').textContent =
+        modoReserva === 'todas' ? 'Reservando: todas las cuotas que faltan' : 'Reservando: próximas cuotas';
+
       if (deseos.length === 0) {
         listaDeseos.innerHTML = '<p class="text-xs text-slate-600 italic text-center py-4">No tienes deseos guardados</p>';
       } else {
         deseos.forEach(d => {
-          const esViable = restante >= d.precio;
-          const diferencia = restante - d.precio;
+          const esViable = libre >= d.precio;
+          const diferencia = libre - d.precio;
 
           const estadoColor = esViable 
             ? 'bg-emerald-500/20 text-emerald-900 border-emerald-600/30' 
